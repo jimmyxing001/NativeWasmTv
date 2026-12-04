@@ -1,6 +1,7 @@
 package xiao.bu.tv;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,9 +34,10 @@ final class JarChannelRuntime {
     private ChannelPlugin plugin;
     private View view;
     private boolean playingVod;
+    private boolean showVodControlsOnStart = true;
     private String vodTitle="";
     private boolean blockHostChannelClick;
-    private View hiddenHostVideo;
+    private boolean hostVideoHidden;
     private int hostVideoVisibility;
     private int generation;
     private boolean destroyed;
@@ -120,8 +122,12 @@ final class JarChannelRuntime {
                             }
                             public void playVod(String url, JSONObject headers) { playVod(url,headers,""); }
                             public void playVod(String url, JSONObject headers, String title) {
+                                playVod(url, headers, title, true);
+                            }
+                            public void playVod(String url, JSONObject headers, String title, boolean showControlsOnStart) {
                                 if(token!=generation||!callback.current()||view==null) return;
                                 vodTitle=title==null?"":title.trim();
+                                showVodControlsOnStart=showControlsOnStart;
                                 playingVod=true;
                                 view.setVisibility(View.GONE);
                                 hideHostVideo(false);
@@ -211,6 +217,7 @@ final class JarChannelRuntime {
         if(context instanceof MainActivity)((MainActivity)context).clearPluginPlaybackDiagnostics();
     }
     boolean playingVod() { return playingVod && view != null; }
+    boolean suppressVodStartupControls() { return playingVod() && !showVodControlsOnStart; }
     String vodTitle() { return playingVod ? vodTitle : ""; }
     boolean showVodEpisodes() {
         if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return false;
@@ -229,6 +236,28 @@ final class JarChannelRuntime {
         if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return;
         try { ((ChannelPlugin.NativePage) plugin).showPlaybackRoutes(); }
         catch (LinkageError oldPlugin) { }
+    }
+    Boolean vodFavoriteState() {
+        if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return null;
+        try { return ((ChannelPlugin.NativePage) plugin).playbackFavoriteState(); }
+        catch (LinkageError oldPlugin) { return null; }
+    }
+    void toggleVodFavorite() {
+        if (!playingVod() || !(plugin instanceof ChannelPlugin.NativePage)) return;
+        try { ((ChannelPlugin.NativePage) plugin).togglePlaybackFavorite(); }
+        catch (LinkageError oldPlugin) { }
+    }
+    boolean continueVodPlayback() {
+        if (!playingVod() || callback == null || !callback.current()
+                || !(plugin instanceof ChannelPlugin.NativePage)) return false;
+        ChannelPlugin.NativePage page = (ChannelPlugin.NativePage) plugin;
+        try {
+            try { return page.continueVodPlayback(); }
+            catch (AbstractMethodError | NoSuchMethodError olderPlugin) { page.onVodPlaybackCompleted(); }
+        } catch (RuntimeException | LinkageError error) {
+            AppLog.w("JarChannel", "Plugin playback completion callback", error);
+        }
+        return false;
     }
     boolean returnFromFailedVod(String reason) {
         if (!playingVod || view == null || callback == null || !callback.current() || !(plugin instanceof ChannelPlugin.NativePage)) {
@@ -250,18 +279,12 @@ final class JarChannelRuntime {
         return true;
     }
     private void hideHostVideo(boolean hidden) {
-        if (hidden) {
-            if (hiddenHostVideo != null) return;
-            View output = root.findViewById(R.id.video_surface);
-            if (output == null) return;
-            hiddenHostVideo = output;
-            hostVideoVisibility = output.getVisibility();
-            // KitKat can keep the previous Surface buffer above a native plugin.
-            output.setVisibility(View.INVISIBLE);
-        } else if (hiddenHostVideo != null) {
-            hiddenHostVideo.setVisibility(hostVideoVisibility);
-            hiddenHostVideo = null;
-        }
+        if (hostVideoHidden == hidden) return;
+        View output = root.findViewById(R.id.video_surface);
+        if (output == null) return;
+        if (hidden) hostVideoVisibility = output.getVisibility();
+        hostVideoHidden = hidden;
+        output.setVisibility(hidden ? View.INVISIBLE : hostVideoVisibility);
     }
     boolean goBackIfPossible(){
         if(visible()&&plugin instanceof ChannelPlugin.NativePage) {
